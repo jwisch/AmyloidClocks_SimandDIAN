@@ -15,15 +15,15 @@ library(ggpubr)
 library(data.table)
 library(grid)
 library(export)
-source("./Simulation_functions.R")
+source("./Simulation_functions_revision.R")
 source("./functions.R")
 NBoots <- 1000 #Number of bootstraps
 
 mean_within_above <- 0 #fixed within individual variance
-
 n_ids <- 300
 num_of_scans_for_model <- 2
 minMeaningfulZ <- 0.9022
+maxMeaningfulZ <- 25
 AposThresh <- 2.600
 annual_rate <- 0.601
 var_annual_rate <- 0.934
@@ -37,21 +37,78 @@ sd_within_below <- 0.03 * mean_within_below
 avg_interval <- 2.02
 interval_noise <- 1.06
 
+reference_mean <- 4
+reference_sd <- 6.759 #extracted from DIAN CL data
 
 combos <- data.frame("xi" = c(-1, 0, 0.5, 1),
                        "omega" = c(2, 1.5, 1, 0.5),
                      "alpha" = c(-2, -1, 1, 2))
 
-for(z in 1:nrow(combos)){
-  xi <- combos$xi[z]
-  for(y in 1:length(omega_vec)){
-    omega <- combos$omega[y]
-    for(x in 1:length(alpha_vec)){
-      alpha <- combos$alpha[x]
+# for(z in 1:nrow(combos)){
+#   xi <- combos$xi[z]
+#   for(y in 1:length(omega_vec)){
+#     omega <- combos$omega[y]
+#     for(x in 1:length(alpha_vec)){
+#       alpha <- combos$alpha[x]
 
-  seed <- 43266432
+  # seed <- 43266432
 
-#Generating synthetic data
+
+  
+#########NEW FOR REVISION#############################################  
+xi <- 0.5
+  omega <- 1.5
+  alpha <- 1
+baseline_probs <- c(
+  below = 0.12,
+  conversionWindow = 0.75,
+  between = 0.10,
+  above = 0.03
+)  
+tmp <- generate_simulated_cohort(
+    n_ids = n_ids,
+    n_visits = n_visits,
+    avg_interval = avg_interval,
+    interval_noise = interval_noise,
+    minMeaningfulZ = minMeaningfulZ,
+    AposThresh = AposThresh,
+    maxMeaningfulZ = maxMeaningfulZ,
+    plateau_decay = 0.15,
+    xi = xi,
+    omega = omega,
+    alpha = alpha,
+    annual_rate = annual_rate,
+    var_annual_rate = var_annual_rate,
+    measurement_cv = 0.1,
+    reference_mean = reference_mean,
+    reference_sd = reference_sd,
+    baseline_probs = baseline_probs,
+    seed = 6432,
+    id_name = "ID",
+    value_name = "Z_true",
+    time_name = "TimefromBaseline"
+)  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  #Generating synthetic data
 tmp <- generate_synthetic_data_with_noise(n_ids = n_ids, 
                                            n_visits = 8,
                                            avg_interval = avg_interval,

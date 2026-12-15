@@ -21,9 +21,9 @@ generate_latent_trajectories <- function(
     AposThresh = 2.600,
     maxMeaningfulZ = 25,
     plateau_decay = 0.15,
-    xi = NULL,
-    omega = NULL,
-    alpha = NULL,
+    xi = 0,
+    omega = 0.5,
+    alpha = 0,
     annual_rate = 0.601,
     var_annual_rate = 0.934,
     baseline_probs = c(
@@ -163,12 +163,12 @@ generate_latent_trajectories <- function(
     }
     
     df_list[[id]] <- data.frame(
-      ID = id,
+      ID = rep(id, n_visits),
       TimefromBaseline = timepoints,
       Z_true = Z_true,
-      indiv_rate = indiv_rate,
-      baseline_group = baseline_group,
-      baseline_Z = baseline_Z
+      indiv_rate = rep(indiv_rate, n_visits),
+      baseline_group = rep(baseline_group, n_visits),
+      baseline_Z = rep(baseline_Z, n_visits)
     )
   }
   
@@ -252,59 +252,68 @@ calculate_true_crossing_time <- function(
 # 3. Add measurement error to latent trajectories
 # -----------------------------------------------------------------------------
 
+
 add_measurement_error <- function(
     latent_df,
-    error_sd_z = NULL,
-    measurement_cv = 0.1,
-    reference_mean = NULL,
-    reference_sd = NULL,
+    measurement_cv,
+    reference_mean,
+    reference_sd,
     seed = NULL
 ) {
+
+  if (!is.null(seed)) set.seed(seed)
   
   df <- latent_df
-
-    # Convert standardized Z values to the original raw scale.
-    df$raw_true <- reference_mean +
-      reference_sd * df$Z_true
-    
-    if (any(df$raw_true <= 0)) {
-      stop(
-        "Some latent raw biomarker values are nonpositive. ",
-        "Check the reference mean and SD."
-      )
-    }
-    
-    # Convert CV to the corresponding lognormal SD.
-    sigma_log <- sqrt(
-      log(1 + measurement_cv^2)
+  
+  # ---- Convert Z-scores to raw biomarker scale ----
+  df$raw_true <- reference_mean +
+    reference_sd * df$Z_true
+  
+  if (any(df$raw_true <= 0)) {
+   warning(
+      "Some latent raw biomarker values are nonpositive. ",
+      "Check reference_mean and reference_sd."
     )
-    
-    # Mean-preserving multiplicative measurement error.
-    error_multiplier <- exp(
-      rnorm(
-        nrow(df),
-        mean = -0.5 * sigma_log^2,
-        sd = sigma_log
-      )
+  }
+  
+  # ---- Generate multiplicative measurement error ----
+  
+  sigma_log <- sqrt(log(1 + measurement_cv^2))
+  
+  error_multiplier <- exp(
+    rnorm(
+      nrow(df),
+      mean = -0.5 * sigma_log^2,
+      sd = sigma_log
     )
-    
-    df$raw_observed <- df$raw_true * error_multiplier
-    
-    # Return to the same standardized scale used by the latent model.
-    df$Z_observed <- (
-      df$raw_observed - reference_mean
-    ) / reference_sd
-    
-    df$measurement_error <- df$Z_observed - df$Z_true
-    
+  )
+  
+  df$raw_observed <- df$raw_true * error_multiplier
+  
+  # ---- Convert noisy measurements back to Z-score scale ----
+  
+  df$Z_observed <- (
+    df$raw_observed - reference_mean
+  ) / reference_sd
+  
+  # ---- Quantify measurement error ----
+  
+  df$measurement_error_raw <- df$raw_observed - df$raw_true
+  
+  df$measurement_error_percent <- (
+    df$measurement_error_raw / df$raw_true
+  ) * 100
+  
+  df$measurement_error_z <- df$Z_observed - df$Z_true
+  
   return(df)
 }
+
 
 
 # -----------------------------------------------------------------------------
 # 4. Wrapper to generate complete simulated cohort
 # -----------------------------------------------------------------------------
-
 generate_simulated_cohort <- function(
     n_ids = 300,
     n_visits = 8,
@@ -319,11 +328,15 @@ generate_simulated_cohort <- function(
     alpha = NULL,
     annual_rate = 0.601,
     var_annual_rate = 0.934,
-    error_model = "z_sd",
-    error_sd_z = 0,
-    measurement_cv = NULL,
-    reference_mean = NULL,
-    reference_sd = NULL,
+    baseline_probs = c(
+      below = 0.12,
+      conversionWindow = 0.75,
+      between = 0.10,
+      above = 0.03
+    ),
+    measurement_cv = 0.10,
+    reference_mean,
+    reference_sd,
     seed = 6432,
     id_name = "ID",
     value_name = "Z_true",
@@ -346,42 +359,38 @@ generate_simulated_cohort <- function(
     alpha = alpha,
     annual_rate = annual_rate,
     var_annual_rate = var_annual_rate,
-    seed = seed,
-    id_name = id_name,
-    value_name = value_name,
-    time_name = time_name
+    baseline_probs = baseline_probs,
+    seed = seed
   )
-  
   # ---- Calculate true crossing times BEFORE adding noise ----
-
+  
   true_crossings <- calculate_true_crossing_time(
     df = latent_df,
     id_name = id_name,
     value_name = value_name,
     threshold = AposThresh
   )
-  
-  # ---- Add measurement error ----
+
+  # ---- Add raw-scale measurement error ----
   
   observed_df <- add_measurement_error(
     latent_df = latent_df,
-    error_model = error_model,
-    error_sd_z = error_sd_z,
     measurement_cv = measurement_cv,
     reference_mean = reference_mean,
     reference_sd = reference_sd,
     seed = seed + 1
   )
-  
+
   # ---- Calculate observed crossing times separately ----
   
   observed_crossings <- calculate_true_crossing_time(
     df = observed_df,
+    id_name = id_name,
     value_name = "Z_observed",
     threshold = AposThresh
   )
   
-  # ---- Merge crossing information into participant-level data ----
+  # ---- Merge crossing information ----
   
   crossing_info <- merge(
     true_crossings,
@@ -398,7 +407,7 @@ generate_simulated_cohort <- function(
     names(crossing_info) == "true_status_observed"
   ] <- "observed_status"
   
-  # ---- Identify noise-induced observed conversions ----
+  # ---- Identify noise-induced conversions ----
   
   crossing_info$noise_induced_conversion <-
     crossing_info$observed_status == "converter" &
