@@ -18,7 +18,7 @@ library(export)
 source("./Simulation_functions_revision.R")
 source("./functions.R")
 NBoots <- 1000 #Number of bootstraps
-
+n_visits <- 8
 mean_within_above <- 0 #fixed within individual variance
 n_ids <- 300
 num_of_scans_for_model <- 2
@@ -88,60 +88,28 @@ tmp <- generate_simulated_cohort(
     value_name = "Z_true",
     time_name = "TimefromBaseline"
 )  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  #Generating synthetic data
-tmp <- generate_synthetic_data_with_noise(n_ids = n_ids, 
-                                           n_visits = 8,
-                                           avg_interval = avg_interval,
-                                           interval_noise = interval_noise,
-                                           minMeaningfulZ = minMeaningfulZ,
-                                           AposThresh = AposThresh,
-                                           maxMeaningfulZ = 25,
-                                           annual_rate = annual_rate,
-                                           var_annual_rate = var_annual_rate,
-                                           mean_within_above = mean_within_above,  
-                                           sd_within_above   = sd_within_above,
-                                           mean_within_below = mean_within_below, 
-                                           sd_within_below   = sd_within_below,
-                                          plateau_decay = 0.15,
-                                          prob_neg = 0.5,
-                                          xi = xi,
-                                          omega = omega,
-                                          alpha = alpha,
-                                          seed = seed)
+  #For the above, I wind up with a lot of people that convert really early on. 
+#I need to adjust this so that it's possible to convert later in the distribution of time
 
-df <- tmp[[1]]
-converters <- tmp[[2]] #identify converters
+hist(df[!duplicated(df$ID),]$true_crossing_time)
+ 
+# ---- Extract simulation outputs ----
 
-df <- merge(df, converters, by = "ID", all.x = TRUE)
-colnames(df)[3] <- "Z"
-df <- df[, c("ID", "TimefromBaseline", "Z", "Z_true", "ever_cross", "first_cross")]
-df[is.na(df$ever_cross),]$ever_cross <- FALSE
+df <- tmp$data
+participant_summary <- tmp$participant_summary
+latent_df <- tmp$latent_data
 
+# Use noisy Z-scores as the observed data for the clock.
+df$Z <- df$Z_observed
 
-#Applying a manual shift to make it so not everyone converts within the first 5 years
-df <- adjust_crossing_times(df,
-                                mean_within_below = mean_within_below,
-                                sd_within_below = sd_within_below)
+# Restrict the analysis to the intended follow-up window.
+df <- df[df$TimefromBaseline < 16, ]
+
+# Keep only participants with a noise-free, incident A+ conversion
+# for analyses that require a defined true crossing time.
+true_converters <- participant_summary %>%
+  filter(true_status == "converter")
+
 
 ##randomly sampling consecutive visits from the originally simulated data
 #I will use the excluded data to get observed conversion dates outside the bounds
