@@ -16,6 +16,8 @@ library(plotly)
 library(forcats)
 library(emmeans) # for confidence intervals
 library(export)
+library(data.table)
+library(tableone)
 
 source("./functions.R")
 source("./Simulation_functions.R")
@@ -173,6 +175,54 @@ p_error_BD.pTau.181_Z <- plot_threshold_crossings(df, id_col = "newid18", age_co
 p_error_BD.pTau.217_Z <- plot_threshold_crossings(df, id_col = "newid18", age_col = "VISITAGEc", 
                                                   value_col = "BD.pTau.217_Z", threshold = cp_PET_BD.pTau.217_obj[[3]]$optimal_cutpoint)
 
+
+
+
+get_thresh <- function(df, id_col, age_col, value_col, threshold = 2.6) {
+  
+  # Get threshold crossings
+  crossings <- get_threshold_crossings(
+    df = df,
+    id_col = id_col,
+    age_col = age_col,
+    value_col = value_col,
+    threshold = threshold
+  )
+  
+  # Merge crossings with original data
+  df <- merge(df, crossings[!is.na(crossings$cross_age), ], 
+              by.x = id_col, by.y = id_col, all = TRUE)
+  
+  # Compute observed crossing age
+  df$observed_cross_age <- df[[age_col]] - df$TimefromApos_Z
+  
+  # Subset for unique IDs for plotting
+  df_unique <- df[!duplicated(df[[id_col]]), ]
+  return(df_unique)}
+
+tmp_pib <- get_thresh(
+  df = df,
+  id_col = "newid18",
+  age_col = "VISITAGEc",
+  value_col = "CL_Z"
+)
+tmp_pib <- tmp_pib[!is.na(tmp_pib$cross_age),]
+tmp_pib$delta <- tmp_pib$cross_age - tmp_pib$observed_cross_age
+
+tmp_csf <- get_thresh(
+  df = df,
+  id_col = "newid18",
+  age_col = "VISITAGEc",
+  value_col = "CSFpT181_Nico_Z", threshold = cp_PET_CSFpT181_Nico_obj[[3]]$optimal_cutpoint
+)
+tmp_csf <- tmp_csf[!is.na(tmp_csf$cross_age),]
+tmp_csf$delta <- tmp_csf$cross_age - tmp_csf$observed_cross_age
+
+tmp_pib$within2 <- ifelse(abs(tmp_pib$delta) <= 2, 1, 0)
+tmp_pib$within5 <- ifelse(abs(tmp_pib$delta) <= 5, 1, 0)
+
+tmp_csf$within2 <- ifelse(abs(tmp_csf$delta) <= 2, 1, 0)
+tmp_csf$within5 <- ifelse(abs(tmp_csf$delta) <= 5, 1, 0)
 
 # lemon::grid_arrange_shared_legend(p_error_pib[[1]],
 #                                   p_error_CSFpT217_Nico[[1]],  p_error_AlamarCSF_pTau217[[1]], p_error_Alamar_pTau217[[1]], p_error_plasmapTau217_Nico[[1]],
