@@ -145,7 +145,7 @@ generate_latent_trajectories <- function(
       prevZ_true <- Z_true[v - 1]
       years <- timepoints[v] - timepoints[v - 1]
       if (prevZ_true < minMeaningfulZ) {
-        # Original model assumption:
+        # Assumption:
         # No accumulation below minMeaningfulZ.
         dZ_true <- 0
       } else if (prevZ_true < maxMeaningfulZ) {
@@ -177,4 +177,251 @@ generate_latent_trajectories <- function(
   rownames(df) <- NULL
   
   return(df)
+}
+
+
+
+
+# -----------------------------------------------------------------------------
+# 2. Calculate threshold-crossing times based on the no-noise scenario
+# -----------------------------------------------------------------------------
+
+calculate_true_crossing_time <- function(
+    df,
+    id_name = "ID",
+    value_name = "Z_true",
+    time_name = "TimefromBaseline",
+    threshold = 2.600
+) {
+
+  ids <- unique(df[[id_name]])
+  results <- vector("list", length(ids))
+  
+  for (i in seq_along(ids)) {
+    id <- ids[i]
+    sub <- df[df[[id_name]] == id, ]
+    sub <- sub[order(sub[[time_name]]),]
+    values <- sub[[value_name]]
+    times <- sub[[time_name]]
+    
+    valid <- is.finite(values) & is.finite(times)
+    values <- values[valid]
+    times <- times[valid]
+    
+    if (length(values) < 2) {
+      stop(paste("Insufficient observations for ID:", id))
+    }
+    
+    # Already positive at baseline.
+    if (values[1] >= threshold) {
+      status <- "positive_at_baseline"
+      crossing_time <- NA_real_
+    } else {
+      # Identify the first threshold crossing.
+      crossing_idx <- which(
+        values[-length(values)] < threshold &
+          values[-1] >= threshold
+      )
+      if (length(crossing_idx) == 0) {
+        status <- "not_converted"
+        crossing_time <- NA_real_
+      } else {
+        j <- crossing_idx[1]
+        # Linear interpolation between the two observations.
+        crossing_time <- times[j] +
+          (threshold - values[j]) *
+          (times[j + 1] - times[j]) /
+          (values[j + 1] - values[j])
+        status <- "converter"
+      }
+    }
+    
+    results[[i]] <- data.frame(
+      ID = id,
+      true_crossing_time = crossing_time,
+      true_status = status
+    )
+  }
+  
+  do.call(rbind, results)
+}
+
+
+
+# -----------------------------------------------------------------------------
+# 3. Add measurement error to latent trajectories
+# -----------------------------------------------------------------------------
+
+add_measurement_error <- function(
+    latent_df,
+    error_sd_z = NULL,
+    measurement_cv = 0.1,
+    reference_mean = NULL,
+    reference_sd = NULL,
+    seed = NULL
+) {
+  
+  df <- latent_df
+
+    # Convert standardized Z values to the original raw scale.
+    df$raw_true <- reference_mean +
+      reference_sd * df$Z_true
+    
+    if (any(df$raw_true <= 0)) {
+      stop(
+        "Some latent raw biomarker values are nonpositive. ",
+        "Check the reference mean and SD."
+      )
+    }
+    
+    # Convert CV to the corresponding lognormal SD.
+    sigma_log <- sqrt(
+      log(1 + measurement_cv^2)
+    )
+    
+    # Mean-preserving multiplicative measurement error.
+    error_multiplier <- exp(
+      rnorm(
+        nrow(df),
+        mean = -0.5 * sigma_log^2,
+        sd = sigma_log
+      )
+    )
+    
+    df$raw_observed <- df$raw_true * error_multiplier
+    
+    # Return to the same standardized scale used by the latent model.
+    df$Z_observed <- (
+      df$raw_observed - reference_mean
+    ) / reference_sd
+    
+    df$measurement_error <- df$Z_observed - df$Z_true
+    
+  return(df)
+}
+
+
+# -----------------------------------------------------------------------------
+# 4. Wrapper to generate complete simulated cohort
+# -----------------------------------------------------------------------------
+
+generate_simulated_cohort <- function(
+    n_ids = 300,
+    n_visits = 8,
+    avg_interval = 2.02,
+    interval_noise = 1.06,
+    minMeaningfulZ = 0.9022,
+    AposThresh = 2.600,
+    maxMeaningfulZ = 25,
+    plateau_decay = 0.15,
+    xi = NULL,
+    omega = NULL,
+    alpha = NULL,
+    annual_rate = 0.601,
+    var_annual_rate = 0.934,
+    error_model = "z_sd",
+    error_sd_z = 0,
+    measurement_cv = NULL,
+    reference_mean = NULL,
+    reference_sd = NULL,
+    seed = 6432,
+    id_name = "ID",
+    value_name = "Z_true",
+    time_name = "TimefromBaseline"
+) {
+  
+  # ---- Generate latent trajectories ----
+  
+  latent_df <- generate_latent_trajectories(
+    n_ids = n_ids,
+    n_visits = n_visits,
+    avg_interval = avg_interval,
+    interval_noise = interval_noise,
+    minMeaningfulZ = minMeaningfulZ,
+    AposThresh = AposThresh,
+    maxMeaningfulZ = maxMeaningfulZ,
+    plateau_decay = plateau_decay,
+    xi = xi,
+    omega = omega,
+    alpha = alpha,
+    annual_rate = annual_rate,
+    var_annual_rate = var_annual_rate,
+    seed = seed,
+    id_name = id_name,
+    value_name = value_name,
+    time_name = time_name
+  )
+  
+  # ---- Calculate true crossing times BEFORE adding noise ----
+
+  true_crossings <- calculate_true_crossing_time(
+    df = latent_df,
+    id_name = id_name,
+    value_name = value_name,
+    threshold = AposThresh
+  )
+  
+  # ---- Add measurement error ----
+  
+  observed_df <- add_measurement_error(
+    latent_df = latent_df,
+    error_model = error_model,
+    error_sd_z = error_sd_z,
+    measurement_cv = measurement_cv,
+    reference_mean = reference_mean,
+    reference_sd = reference_sd,
+    seed = seed + 1
+  )
+  
+  # ---- Calculate observed crossing times separately ----
+  
+  observed_crossings <- calculate_true_crossing_time(
+    df = observed_df,
+    value_name = "Z_observed",
+    threshold = AposThresh
+  )
+  
+  # ---- Merge crossing information into participant-level data ----
+  
+  crossing_info <- merge(
+    true_crossings,
+    observed_crossings,
+    by = id_name,
+    suffixes = c("", "_observed")
+  )
+  
+  names(crossing_info)[
+    names(crossing_info) == "true_crossing_time_observed"
+  ] <- "observed_crossing_time"
+  
+  names(crossing_info)[
+    names(crossing_info) == "true_status_observed"
+  ] <- "observed_status"
+  
+  # ---- Identify noise-induced observed conversions ----
+  
+  crossing_info$noise_induced_conversion <-
+    crossing_info$observed_status == "converter" &
+    crossing_info$true_status != "converter"
+  
+  # ---- Merge participant-level information into longitudinal data ----
+  
+  observed_df <- merge(
+    observed_df,
+    crossing_info,
+    by = id_name,
+    all.x = TRUE
+  )
+  
+  observed_df <- observed_df[
+    order(observed_df[[id_name]], observed_df[[time_name]]),
+  ]
+  
+  rownames(observed_df) <- NULL
+  
+  return(list(
+    data = observed_df,
+    participant_summary = crossing_info,
+    latent_data = latent_df
+  ))
 }
