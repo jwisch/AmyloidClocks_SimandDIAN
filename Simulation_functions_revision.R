@@ -12,6 +12,7 @@
 # 1. Generate latent trajectories (NO measurement error)
 # -----------------------------------------------------------------------------
 
+
 generate_latent_trajectories <- function(
     n_ids = 300,
     n_visits = 8,
@@ -79,7 +80,6 @@ generate_latent_trajectories <- function(
     
     baseline_Z <- switch(
       baseline_group,
-      
       below = runif(
         1,
         min = 0,
@@ -130,7 +130,7 @@ generate_latent_trajectories <- function(
     
     # ---- Visit schedule based on characteristics from observational data----
     intervals <- abs(rnorm(n_visits - 1,
-        mean = avg_interval, sd = interval_noise))
+                           mean = avg_interval, sd = interval_noise))
     
     # Prevent exactly zero visit intervals.
     intervals <- pmax(intervals, 1e-6)
@@ -138,30 +138,108 @@ generate_latent_trajectories <- function(
     
     # ---- Latent biological trajectory ----
     
+    # Z_true <- numeric(n_visits)
+    # Z_true[1] <- baseline_Z
+    # 
+    # for (v in 2:n_visits) {
+    #   prevZ_true <- Z_true[v - 1]
+    #   years <- timepoints[v] - timepoints[v - 1]
+    #   if (prevZ_true < minMeaningfulZ) {
+    #     # Assumption:
+    #     # No accumulation below minMeaningfulZ.
+    #     dZ_true <- 0
+    #   } else if (prevZ_true < maxMeaningfulZ) {
+    #     # y = mx + b when accumulating
+    #     dZ_true <- years * indiv_rate
+    #   } else {
+    #     # Minimal accumulation above maxMeaningfulZ.
+    #     dZ_true <- years * indiv_rate * plateau_decay
+    #   }
+    #   #forcing a plateau
+    #   Z_true[v] <- min(
+    #     maxMeaningfulZ + 5,
+    #     prevZ_true + dZ_true
+    #   )
+    # }
     Z_true <- numeric(n_visits)
-    Z_true[1] <- baseline_Z
-   
-     for (v in 2:n_visits) {
-      prevZ_true <- Z_true[v - 1]
-      years <- timepoints[v] - timepoints[v - 1]
-      if (prevZ_true < minMeaningfulZ) {
-        # Assumption:
-        # No accumulation below minMeaningfulZ.
-        dZ_true <- 0
-      } else if (prevZ_true < maxMeaningfulZ) {
-        # y = mx + b when accumulating
-        dZ_true <- years * indiv_rate
-      } else {
-        # Minimal accumulation above maxMeaningfulZ.
-        dZ_true <- years * indiv_rate * plateau_decay
-      }
-      #forcing a plateau
-      Z_true[v] <- min(
-        maxMeaningfulZ + 5,
-        prevZ_true + dZ_true
-      )
-    }
     
+    if (baseline_group == "conversionWindow") {
+      
+      # Randomly select the visit at which conversion occurs.
+      # All visits from 2 through n_visits are eligible.
+      conversion_visit <- sample(
+        2:n_visits,
+        size = 1
+      )
+      
+      # Randomly select the latent Z value at conversion.
+      conversion_Z <- runif(
+        1,
+        min = minMeaningfulZ,
+        max = AposThresh
+      )
+      
+      # Conversion time in years from baseline.
+      conversion_time <- timepoints[conversion_visit]
+      
+      # Assign the baseline value exactly as originally generated.
+      Z_true[1] <- baseline_Z
+      
+      # ---- Work backward from conversion ----
+      
+      if (conversion_visit > 2) {
+        pre_conversion_times <- timepoints[2:(conversion_visit - 1)]
+        Z_true[2:(conversion_visit - 1)] <-
+          baseline_Z +
+          (conversion_Z - baseline_Z) *
+          pre_conversion_times / conversion_time
+      }
+      
+      # Anchor the conversion visit.
+      Z_true[conversion_visit] <- conversion_Z
+      
+      # ---- Work forward from conversion ----
+      
+      if (conversion_visit < n_visits) {
+        for (v in (conversion_visit + 1):n_visits) {
+          prevZ_true <- Z_true[v - 1]
+          years <- timepoints[v] - timepoints[v - 1]
+          if (prevZ_true < maxMeaningfulZ) {
+            dZ_true <- years * indiv_rate
+          } else {
+            dZ_true <- years * indiv_rate * plateau_decay
+              }
+          Z_true[v] <- min(
+            maxMeaningfulZ + 5,
+            prevZ_true + dZ_true
+          )
+        }
+      }
+      
+    } else {
+      
+      # ---- Original trajectory generation for non-converters ----
+      
+      Z_true[1] <- baseline_Z
+      for (v in 2:n_visits) {
+        prevZ_true <- Z_true[v - 1]
+        years <- timepoints[v] - timepoints[v - 1]
+        if (prevZ_true < minMeaningfulZ) {
+          dZ_true <- 0
+        } else if (prevZ_true < maxMeaningfulZ) {
+          dZ_true <- years * indiv_rate
+        } else {
+          dZ_true <- years * indiv_rate * plateau_decay
+        }
+        
+        Z_true[v] <- min(
+          maxMeaningfulZ + 5,
+          prevZ_true + dZ_true
+        )
+        
+      }
+      
+    }
     df_list[[id]] <- data.frame(
       ID = rep(id, n_visits),
       TimefromBaseline = timepoints,
@@ -357,10 +435,10 @@ generate_simulated_cohort <- function(
     xi = xi,
     omega = omega,
     alpha = alpha,
-    annual_rate = annual_rate,
-    var_annual_rate = var_annual_rate,
-    baseline_probs = baseline_probs,
     seed = seed
+    
+    
+    
   )
   # ---- Calculate true crossing times BEFORE adding noise ----
   

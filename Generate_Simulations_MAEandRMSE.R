@@ -15,8 +15,9 @@ library(ggpubr)
 library(data.table)
 library(grid)
 library(export)
-source("./Simulation_functions_revision.R")
 source("./functions.R")
+
+source("./Simulation_functions_revision.R")
 NBoots <- 1000 #Number of bootstraps
 n_visits <- 8
 mean_within_above <- 0 #fixed within individual variance
@@ -91,11 +92,12 @@ tmp <- generate_simulated_cohort(
   #For the above, I wind up with a lot of people that convert really early on. 
 #I need to adjust this so that it's possible to convert later in the distribution of time
 
-hist(df[!duplicated(df$ID),]$true_crossing_time)
  
 # ---- Extract simulation outputs ----
 
 df <- tmp$data
+hist(df[!duplicated(df$ID),]$true_crossing_time)
+
 participant_summary <- tmp$participant_summary
 latent_df <- tmp$latent_data
 
@@ -104,6 +106,10 @@ df$Z <- df$Z_observed
 
 # Restrict the analysis to the intended follow-up window.
 df <- df[df$TimefromBaseline < 16, ]
+
+p1 <- ggplot(df, aes(x = TimefromBaseline, y = Z_true, group = ID)) + geom_point() + geom_line() + theme_bw() 
+p2 <- ggplot(df, aes(x = TimefromBaseline, y = Z_observed, group = ID)) + geom_point() + geom_line() + theme_bw() 
+grid.arrange(p1, p2, nrow = 2, ncol = 1)
 
 # Keep only participants with a noise-free, incident A+ conversion
 # for analyses that require a defined true crossing time.
