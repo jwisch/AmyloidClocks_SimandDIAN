@@ -58,13 +58,11 @@ interval_noise <- 1.06
 reference_mean <- 4
 reference_sd <- 6.759 #extracted from DIAN CL data
 
-# xi_vec <- c(-1, 0, 1)
-# omega_vec <- c(0.5, 1, 1.5, 2)
-# alpha_vec <- c(-2, 0, 2)
+xi_vec <- c(-1, 0, 1)
+omega_vec <- c(0.5, 1, 1.5, 2)
+alpha_vec <- c(-2, 0, 2)
 
-xi_vec <- 0
-alpha_vec <- 0
-omega_vec <- c(0.5, 2)
+
 # Base seeds
 base_sim_seed <- 43266432
 base_boot_seed <- 9876543
@@ -77,159 +75,135 @@ combos <- data.frame(expand.grid("xi" = xi_vec,
 
 # --- Pre-allocate storage ---
 # We expect nrow(combos) * length(omega_vec) * length(alpha_vec) * NBoots rows
-variance_results_list <- list()
-results_list <- list()
-variance_counter <- 1
-counter <- 1
-total_combos <- nrow(xi_vec) * length(omega_vec) * length(alpha_vec)
+variance_results_list <- vector("list", nrow(combos))
+results_list <- vector("list", nrow(combos))
+total_combos <- nrow(combos)
 
-
-
-for(z in 1:nrow(combos)){
-  xi <- combos$xi[z]
-  for(y in 1:length(omega_vec)){
-    omega <- omega_vec[y]
-    for(x in 1:length(alpha_vec)){
-      alpha <- alpha_vec[x]
-      combo_index <- counter
-      sim_seed <- base_sim_seed + combo_index
-      
-
-      baseline_probs <- c(
-        below = 0.12,
-        conversionWindow = 0.75,
-        between = 0.10,
-        above = 0.03
-      )  
-      tmp <- generate_simulated_cohort(
-        n_ids = n_ids,
-        n_visits = n_visits,
-        avg_interval = avg_interval,
-        interval_noise = interval_noise,
-        minMeaningfulZ = minMeaningfulZ,
-        AposThresh = AposThresh,
-        maxMeaningfulZ = maxMeaningfulZ,
-        plateau_decay = 0.15,
-        xi = xi,
-        omega = omega,
-        alpha = alpha,
-        annual_rate = annual_rate,
-        var_annual_rate = var_annual_rate,
-        measurement_cv = 0.1,
-        reference_mean = reference_mean,
-        reference_sd = reference_sd,
-        baseline_probs = baseline_probs,
-        seed = sim_seed,
-        id_name = "ID",
-        value_name = "Z_true",
-        time_name = "TimefromBaseline"
-      ) 
-      
-      df <- tmp$data
-
-      # Use the noisy/observed biomarker values for the correlation analysis
-      df <- df %>%
-        rename(Z = Z_observed) %>%
-        mutate(
-          # Preserve the old variable names expected by downstream code
-          ever_cross = observed_status == "converter",
-          first_cross = observed_crossing_time
-        )
-      
-      df <- df %>%
-        select(
-          ID,
-          TimefromBaseline,
-          Z,
-          Z_true,
-          ever_cross,
-          first_cross,
-          true_status,
-          true_crossing_time,
-          observed_status,
-          observed_crossing_time,
-          noise_induced_conversion
-        )
-      
-      df$ever_cross[is.na(df$ever_cross)] <- FALSE
-      
-      synthetic_variance_results <- get_variance_explained(
-        data = df,
-        id_col = "ID",
-        biomarker_col = "Z",
-        time_col = "TimefromBaseline",
-        cohort = paste0("Synthetic, alpha=", alpha, "xi=", xi, "omega=", omega)
+for (combo_index in seq_len(nrow(combos))) {
+  xi <- combos$xi[combo_index]
+  omega <- combos$omega[combo_index]
+  alpha <- combos$alpha[combo_index]
+  sim_seed <- base_sim_seed + combo_index
+  
+  baseline_probs <- c(
+    below = 0.12,
+    conversionWindow = 0.75,
+    between = 0.10,
+    above = 0.03
+  )
+  
+  tmp <- generate_simulated_cohort(
+    n_ids = n_ids,
+    n_visits = n_visits,
+    avg_interval = avg_interval,
+    interval_noise = interval_noise,
+    minMeaningfulZ = minMeaningfulZ,
+    AposThresh = AposThresh,
+    maxMeaningfulZ = maxMeaningfulZ,
+    plateau_decay = 0.15,
+    xi = xi,
+    omega = omega,
+    alpha = alpha,
+    annual_rate = annual_rate,
+    var_annual_rate = var_annual_rate,
+    measurement_cv = 0.1,
+    reference_mean = reference_mean,
+    reference_sd = reference_sd,
+    baseline_probs = baseline_probs,
+    seed = sim_seed,
+    id_name = "ID",
+    value_name = "Z_true",
+    time_name = "TimefromBaseline"
+  )
+  
+  df <- tmp$data %>%
+    rename(Z = Z_observed) %>%
+    mutate(
+      ever_cross = observed_status == "converter",
+      first_cross = observed_crossing_time
+    ) %>%
+    select(
+      ID,
+      TimefromBaseline,
+      Z,
+      Z_true,
+      ever_cross,
+      first_cross,
+      true_status,
+      true_crossing_time,
+      observed_status,
+      observed_crossing_time,
+      noise_induced_conversion
+    )
+  
+  df$ever_cross[is.na(df$ever_cross)] <- FALSE
+  
+  cohort_label <- paste0("Synthetic, alpha=", alpha, "xi=", xi, "omega=", omega)
+  synthetic_variance_results <- get_variance_explained(
+    data = df,
+    id_col = "ID",
+    biomarker_col = "Z",
+    time_col = "TimefromBaseline",
+    cohort = cohort_label
+  )
+  
+  variance_results_list[[combo_index]] <- synthetic_variance_results %>%
+    mutate(
+      xi = xi,
+      omega = omega,
+      alpha = alpha,
+      simulation_seed = sim_seed
+    )
+  
+  boot_rhos <- numeric(NBoots)
+  for (j in seq_len(NBoots)) {
+    boot_seed <- base_boot_seed + (combo_index - 1) * NBoots + j
+    set.seed(boot_seed)
+    
+    df_sample <- df %>%
+      group_by(ID) %>%
+      arrange(TimefromBaseline, .by_group = TRUE) %>%
+      group_modify(~ {
+        n <- nrow(.x)
+        if (n < num_of_scans_for_model) {
+          .x
+        } else {
+          start_idx <- sample.int(n - (num_of_scans_for_model - 1), 1)
+          .x[start_idx:(start_idx + (num_of_scans_for_model - 1)), ]
+        }
+      }) %>%
+      ungroup()
+    
+    sample_stats <- df_sample %>%
+      group_by(ID) %>%
+      summarize(
+        baseline_val = first(Z),
+        annualized_rate = (last(Z) - first(Z)) / (last(TimefromBaseline) - first(TimefromBaseline)),
+        .groups = "drop"
       )
-      # ---- 5. Combine and save results ----
-      
-      variance_explained_results <- bind_rows(synthetic_variance_results)
-      
-      # Store results with simulation parameters
-      variance_results_list[[variance_counter]] <-
-        synthetic_variance_results %>%
-        mutate(
-          xi = xi,
-          omega = omega,
-          alpha = alpha,
-          simulation_seed = sim_seed
-        )
-      
-      variance_counter <- variance_counter + 1
-      
-      # Vector to store 1000 rhos for this specific xi/omega/alpha combo
-      boot_rhos <- numeric(NBoots)
-      
-      for(j in 1:NBoots){
-        boot_seed <- base_boot_seed +
-          (combo_index - 1) * NBoots + j
-        set.seed(boot_seed)        
-        # 1. Generate the sample (2 visits per ID)
-        df_sample <- df %>%
-          group_by(ID) %>%
-          arrange(TimefromBaseline, .by_group = TRUE) %>%
-          group_modify(~ {
-            n <- nrow(.x)
-            if (n < num_of_scans_for_model) {
-              return(.x)
-            } else {
-              start_idx <- sample(1:(n - (num_of_scans_for_model - 1)), 1)
-              return(.x[start_idx:(start_idx + (num_of_scans_for_model - 1)), ])
-            }
-          }) %>%
-          ungroup()
-        
-        # 2. Extract baseline and annualized rate of change
-        # Rate = (Z_final - Z_initial) / (Time_final - Time_initial)
-        sample_stats <- df_sample %>%
-          group_by(ID) %>%
-          summarize(
-            baseline_val = first(Z),
-            annualized_rate = (last(Z) - first(Z)) / (last(TimefromBaseline) - first(TimefromBaseline)),
-            .groups = "drop"
-          )
-        
-        # 3. Calculate Spearman correlation and store
-        boot_rhos[j] <- cor(sample_stats$baseline_val, 
-                            sample_stats$annualized_rate, 
-                            method = "spearman", 
-                            use = "complete.obs")
-      }
-      
-      # Store the full distribution for this combo
-      results_list[[counter]] <- data.frame(
-        xi = xi,
-        omega = omega,
-        alpha = alpha,
-        boot_id = 1:NBoots,
-        spearman_rho = boot_rhos
-      )
-      
-      message(sprintf("Completed Combo %d/%d: xi=%0.1f, om=%0.1f, al=%0.1f", 
-                      counter, total_combos, xi, omega, alpha))
-      counter <- counter + 1
-    }
+    
+    boot_rhos[j] <- cor(
+      sample_stats$baseline_val,
+      sample_stats$annualized_rate,
+      method = "spearman",
+      use = "complete.obs"
+    )
   }
+  
+  results_list[[combo_index]] <- data.frame(
+    xi = xi,
+    omega = omega,
+    alpha = alpha,
+    boot_id = seq_len(NBoots),
+    spearman_rho = boot_rhos
+  )
+  
+  message(sprintf(
+    "Completed Combo %d/%d: xi=%0.1f, om=%0.1f, al=%0.1f",
+    combo_index, total_combos, xi, omega, alpha
+  ))
 }
+
 
 synthetic_variance_results_all <- bind_rows(
   variance_results_list
@@ -607,42 +581,40 @@ for (cohort_name in names(biomarker_specs)) {
 }
 
 #extract the iterations from the synthetic data
+var_results <- rbindlist(variance_results)
+var <- rbind(var_results[, c("cohort", "biomarker",
+                                            "predictor", "adjusted_R_squared")], 
+             synthetic_variance_results_all[, c("cohort", "biomarker",
+                                                "predictor", "adjusted_R_squared")])
 
 
-
-
-variance_plot_df <- variance_explained_results %>%
-  filter(predictor %in% c("baseline_level", "midpoint_level")) %>%
-  select(cohort, biomarker, predictor, adjusted_R_squared) %>%
+variance_plot_df <- var %>%
   pivot_wider(
+    id_cols = c(cohort, biomarker),
     names_from = predictor,
     values_from = adjusted_R_squared
-  ) %>%
-  filter(
-    !is.na(baseline_level),
-    !is.na(midpoint_level)
-  ) %>%
-  mutate(
-    comparison = paste(cohort, biomarker, sep = " - ")
-  )
+  ) 
+
+variance_plot_df$biomarker <- ifelse(!variance_plot_df$cohort %in% c("DIAN", "ADNI"), 
+                                     variance_plot_df$cohort, variance_plot_df$biomarker)  
 
 ggplot(variance_plot_df) +
   geom_segment(
     aes(
       x = baseline_level,
       xend = midpoint_level,
-      y = comparison,
-      yend = comparison
+      y = biomarker,
+      yend = biomarker
     ),
     color = "gray60",
     linewidth = 0.8
   ) +
   geom_point(
-    aes(x = baseline_level, y = comparison, color = "Baseline"), shape = 1,
+    aes(x = baseline_level, y = biomarker, color = "Baseline"), shape = 1,
     size = 4
   ) +
   geom_point(
-    aes(x = midpoint_level, y = comparison, color = "Midpoint"), shape = 18,
+    aes(x = midpoint_level, y = biomarker, color = "Midpoint"), shape = 18,
     size = 3
   ) +
 
@@ -652,7 +624,12 @@ ggplot(variance_plot_df) +
       "Midpoint" = 18
     )
   ) +
-
+  scale_shape_manual(
+    values = c(
+      "Baseline" = "#E07529", 
+      "Midpoint" = "#7F7991"
+    )
+  ) +
   labs(
     x = expression(Adjusted~R^2),
     y = NULL,
@@ -666,3 +643,5 @@ ggplot(variance_plot_df) +
     axis.text.y = element_text(size = 9),
     plot.title = element_text(face = "bold")
   ) + geom_vline(xintercept = 0, linetype = "dashed")
+
+graph2ppt(file = "./Figures/SuppFig_VarianceExplainedMidpointandBaselineandARC.pptx", width = 6, height = 8)
