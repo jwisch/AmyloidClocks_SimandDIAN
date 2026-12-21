@@ -6,8 +6,11 @@ library(data.table)
 library(grid)
 library(export)
 library(boot)
+library(mclust)
+library(tidyr)
 source("./Simulation_functions.R")
 source("./functions.R")
+source("./Simulation_functions_revision.R")
 
 spearman_boot <- function(data, indices) {
   
@@ -51,9 +54,13 @@ sd_within_below <- 0.03 * mean_within_below
 avg_interval <- 2.02
 interval_noise <- 1.06
 
-xi_vec <- c(-1, 0, 1)
-omega_vec <- c(0.5, 1, 1.5, 2)
-alpha_vec <- c(-2, 0, 2)
+# xi_vec <- c(-1, 0, 1)
+# omega_vec <- c(0.5, 1, 1.5, 2)
+# alpha_vec <- c(-2, 0, 2)
+
+xi_vec <- 1
+omega_vec <- 0.5
+alpha_vec <- 0
 combos <- data.frame(expand.grid("xi" = xi_vec,
                      "omega" = omega_vec,
                      "alpha" = alpha_vec))
@@ -75,43 +82,71 @@ for(z in 1:nrow(combos)){
       
       seed <- 43266432
       
-      # Generating synthetic data
-      tmp <- generate_synthetic_data_with_noise(
-        n_ids = n_ids, 
-        n_visits = 8,
+      baseline_probs <- c(
+        below = 0.12,
+        conversionWindow = 0.75,
+        between = 0.10,
+        above = 0.03
+      )  
+      tmp <- generate_simulated_cohort(
+        n_ids = n_ids,
+        n_visits = n_visits,
         avg_interval = avg_interval,
         interval_noise = interval_noise,
         minMeaningfulZ = minMeaningfulZ,
         AposThresh = AposThresh,
-        maxMeaningfulZ = 25,
-        annual_rate = annual_rate,
-        var_annual_rate = var_annual_rate,
-        mean_within_above = mean_within_above,  
-        sd_within_above   = sd_within_above,
-        mean_within_below = mean_within_below, 
-        sd_within_below   = sd_within_below,
+        maxMeaningfulZ = maxMeaningfulZ,
         plateau_decay = 0.15,
-        prob_neg = 0.5,
         xi = xi,
         omega = omega,
         alpha = alpha,
-        seed = seed
-      )
+        annual_rate = annual_rate,
+        var_annual_rate = var_annual_rate,
+        measurement_cv = 0.1,
+        reference_mean = reference_mean,
+        reference_sd = reference_sd,
+        baseline_probs = baseline_probs,
+        seed = seed,
+        id_name = "ID",
+        value_name = "Z_true",
+        time_name = "TimefromBaseline"
+      ) 
       
-      df <- tmp[[1]]
-      converters <- tmp[[2]] 
+      df <- tmp$data
+      df <- tmp$data
       
-      df <- merge(df, converters, by = "ID", all.x = TRUE)
-      colnames(df)[3] <- "Z"
-      df <- df[, c("ID", "TimefromBaseline", "Z", "Z_true", "ever_cross", "first_cross")]
-      df[is.na(df$ever_cross),]$ever_cross <- FALSE
+      # Use the noisy/observed biomarker values for the correlation analysis
+      df <- df %>%
+        rename(Z = Z_observed) %>%
+        mutate(
+          # Preserve the old variable names expected by downstream code
+          ever_cross = observed_status == "converter",
+          first_cross = observed_crossing_time
+        )
+      
+      df <- df %>%
+        select(
+          ID,
+          TimefromBaseline,
+          Z,
+          Z_true,
+          ever_cross,
+          first_cross,
+          true_status,
+          true_crossing_time,
+          observed_status,
+          observed_crossing_time,
+          noise_induced_conversion
+        )
+      
+      df$ever_cross[is.na(df$ever_cross)] <- FALSE
       
       # Applying manual shift
-      # (Assuming adjust_crossing_times is defined in your environment)
-      df <- adjust_crossing_times(df,
-                                  mean_within_below = mean_within_below,
-                                  sd_within_below = sd_within_below)
-      
+      df <- adjust_crossing_times(
+        df,
+        mean_within_below = mean_within_below,
+        sd_within_below = sd_within_below
+      )
       # Vector to store 1000 rhos for this specific xi/omega/alpha combo
       boot_rhos <- numeric(NBoots)
       
@@ -185,7 +220,6 @@ DIAN <- DIAN %>%
   mutate(TimefromBaseline = VISITAGEc - min(VISITAGEc, na.rm = TRUE)) %>%
   ungroup()
 
-library(boot)
 
 get_spearman_boot_ci <- function(data,
                                  id_col,
@@ -436,3 +470,306 @@ ggplot(forplotting, aes(x = reorder(name, estimate), y = estimate, ymin = lower_
   geom_point() + geom_errorbar() + theme_bw() + ylab("Spearman Correlation with 95% bootstrapped confidence intervals") +
   xlab("Biomarker") + theme(legend.position = "bottom") + coord_flip() + scale_colour_manual(values = c("#E07529", "#7F7991"))
 graph2ppt(file = "./Figures/SuppFig_CorrelationsBaselineandARC.pptx", width = 6, height = 8)
+
+
+
+#########Adding based on reviewer request to report variance in individual rate 
+#explained by both baseline and midpoint level for each biomarker/cohort
+
+
+# ============================================================
+# Variance in individual rate of change explained by
+# baseline and midpoint biomarker levels
+# ============================================================
+
+# ---- 1. Function to calculate baseline and midpoint levels ----
+
+get_baseline_midpoint <- function(data,
+                                  id_col,
+                                  biomarker_col,
+                                  time_col) {
+  
+  data %>%
+    filter(
+      !is.na(.data[[biomarker_col]]),
+      !is.na(.data[[time_col]]),
+      !is.na(.data[[id_col]])
+    ) %>%
+    group_by(.data[[id_col]]) %>%
+    group_modify(~ {
+      
+      d <- .x %>%
+        group_by(.data[[time_col]]) %>%
+        summarize(
+          biomarker = mean(.data[[biomarker_col]], na.rm = TRUE),
+          .groups = "drop"
+        ) %>%
+        arrange(.data[[time_col]])
+      
+      # Require at least two distinct observations
+      if (nrow(d) < 2) {
+        return(data.frame(
+          baseline_level = NA_real_,
+          midpoint_level = NA_real_
+        ))
+      }
+      
+      # Baseline = first observed biomarker level
+      baseline_level <- d$biomarker[1]
+      
+      # Midpoint = biomarker level halfway through
+      # the individual's observation period
+      midpoint_time <- mean(range(d[[time_col]]))
+      
+      midpoint_level <- approx(
+        x = d[[time_col]],
+        y = d$biomarker,
+        xout = midpoint_time,
+        rule = 1
+      )$y
+      
+      data.frame(
+        baseline_level = baseline_level,
+        midpoint_level = midpoint_level
+      )
+      
+    }) %>%
+    ungroup() %>%
+    rename(ID = all_of(id_col))
+}
+
+
+# ---- 2. Function to calculate variance explained ----
+
+get_variance_explained <- function(data,
+                                   id_col,
+                                   biomarker_col,
+                                   time_col,
+                                   cohort,
+                                   R = 1000) {
+  
+  # Calculate individual rates of change using existing function
+  roc_df <- get_RofC_df(
+    data[!is.na(data[[biomarker_col]]), ],
+    id_col,
+    biomarker_col,
+    time_col
+  ) %>%
+    as.data.frame()
+  
+  # Standardize ID column name
+  names(roc_df)[names(roc_df) == id_col] <- "ID"
+  
+  # Extract baseline and midpoint biomarker levels
+  level_df <- get_baseline_midpoint(
+    data = data,
+    id_col = id_col,
+    biomarker_col = biomarker_col,
+    time_col = time_col
+  )
+  
+  # Merge individual rates with biomarker levels
+  analysis_df <- roc_df %>%
+    select(ID, rate_of_change) %>%
+    inner_join(level_df, by = "ID") %>%
+    filter(
+      is.finite(rate_of_change),
+      is.finite(baseline_level),
+      is.finite(midpoint_level)
+    )
+  
+  # Fit separate models
+  predictors <- c("baseline_level", "midpoint_level")
+  
+  results <- lapply(predictors, function(predictor) {
+    
+    model_df <- analysis_df %>%
+      filter(is.finite(.data[[predictor]]))
+    
+    model <- lm(
+      reformulate(predictor, response = "rate_of_change"),
+      data = model_df
+    )
+    
+    model_summary <- summary(model)
+    
+    data.frame(
+      cohort = cohort,
+      biomarker = biomarker_col,
+      predictor = predictor,
+      n = nobs(model),
+      R_squared = model_summary$r.squared,
+      adjusted_R_squared = model_summary$adj.r.squared,
+      slope = coef(model)[2],
+      p_value = coef(model_summary)[2, 4]
+    )
+  })
+  
+  bind_rows(results)
+}
+
+
+# ---- 3. Define biomarkers and cohorts ----
+
+biomarker_specs <- list(
+  
+  DIAN = list(
+    data = DIAN,
+    id_col = "newid18",
+    time_col = "TimefromBaseline",
+    biomarkers = c(
+      "CL",
+      "LUMIPULSE_CSF_pTau",
+      "plasmapTau217_Nico",
+      "plasmapTau181_Nico",
+      "plasmapTau181_jucker",
+      "CSFpT181_Nico_corrected",
+      "CSFpT217_Nico_corrected",
+      "Alamar_pTau181",
+      "Alamar_pTau217",
+      "AlamarCSF_pTau217",
+      "AlamarCSF_pTau181",
+      "BD.pTau.217"
+    )
+  ),
+  
+  ADNI = list(
+    data = data.frame(ADNI),
+    id_col = "PTID",
+    time_col = NULL,
+    biomarkers = c(
+      "CENTILOIDS.combat",
+      "pT217_AB42_F"
+    )
+  )
+)
+
+
+# ---- 4. Run analyses across all biomarkers and cohorts ----
+
+variance_results <- list()
+
+counter <- 1
+
+for (cohort_name in names(biomarker_specs)) {
+  
+  spec <- biomarker_specs[[cohort_name]]
+  
+  for (biomarker in spec$biomarkers) {
+    
+    # ADNI uses different time variables for PET and plasma
+    if (cohort_name == "ADNI") {
+      
+      time_col <- if (biomarker == "CENTILOIDS.combat") {
+        "TimefromBaseline_PET"
+      } else {
+        "TimefromBaseline_plasma"
+      }
+      
+    } else {
+      
+      time_col <- spec$time_col
+      
+    }
+    
+    variance_results[[counter]] <- tryCatch({
+      
+      get_variance_explained(
+        data = spec$data,
+        id_col = spec$id_col,
+        biomarker_col = biomarker,
+        time_col = time_col,
+        cohort = cohort_name
+      )
+      
+    }, error = function(e) {
+      
+      warning(
+        paste(
+          "Failed:", cohort_name, biomarker,
+          "-", conditionMessage(e)
+        )
+      )
+      
+      NULL
+    })
+    
+    counter <- counter + 1
+  }
+}
+
+
+# ---- 5. Combine and save results ----
+
+variance_explained_results <- bind_rows(variance_results)
+
+variance_explained_results <- variance_explained_results %>%
+  mutate(
+    R_squared_percent = 100 * R_squared,
+    adjusted_R_squared_percent = 100 * adjusted_R_squared
+  )
+
+print(variance_explained_results)
+
+saveRDS(
+  variance_explained_results,
+  "./Data/VarianceExplained_RateOfChange.RDS"
+)
+
+
+
+variance_plot_df <- variance_explained_results %>%
+  filter(predictor %in% c("baseline_level", "midpoint_level")) %>%
+  select(cohort, biomarker, predictor, adjusted_R_squared) %>%
+  pivot_wider(
+    names_from = predictor,
+    values_from = adjusted_R_squared
+  ) %>%
+  filter(
+    !is.na(baseline_level),
+    !is.na(midpoint_level)
+  ) %>%
+  mutate(
+    comparison = paste(cohort, biomarker, sep = " - ")
+  )
+
+ggplot(variance_plot_df) +
+  geom_segment(
+    aes(
+      x = baseline_level,
+      xend = midpoint_level,
+      y = comparison,
+      yend = comparison
+    ),
+    color = "gray60",
+    linewidth = 0.8
+  ) +
+  geom_point(
+    aes(x = baseline_level, y = comparison, color = "Baseline"), shape = 1,
+    size = 4
+  ) +
+  geom_point(
+    aes(x = midpoint_level, y = comparison, color = "Midpoint"), shape = 18,
+    size = 3
+  ) +
+
+  scale_shape_manual(
+    values = c(
+      "Baseline" = 1,
+      "Midpoint" = 18
+    )
+  ) +
+
+  labs(
+    x = expression(Adjusted~R^2),
+    y = NULL,
+    color = NULL,
+    title = "Variance in Individual Rate of Change Explained",
+    subtitle = "Baseline versus midpoint biomarker level"
+  ) +
+  theme_classic() +
+  theme(
+    legend.position = "top",
+    axis.text.y = element_text(size = 9),
+    plot.title = element_text(face = "bold")
+  ) + geom_vline(xintercept = 0, linetype = "dashed")
