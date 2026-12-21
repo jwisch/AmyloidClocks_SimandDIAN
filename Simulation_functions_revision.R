@@ -512,3 +512,131 @@ generate_simulated_cohort <- function(
     latent_data = latent_df
   ))
 }
+
+
+# Function to calculate variance explained between baseline/midpoint level and slope
+
+get_variance_explained <- function(data,
+                                   id_col,
+                                   biomarker_col,
+                                   time_col,
+                                   cohort,
+                                   R = 1000) {
+  
+  # Calculate individual rates of change using existing function
+  roc_df <- get_RofC_df(
+    data[!is.na(data[[biomarker_col]]), ],
+    id_col,
+    biomarker_col,
+    time_col
+  ) %>%
+    as.data.frame()
+  
+  # Standardize ID column name
+  names(roc_df)[names(roc_df) == id_col] <- "ID"
+  
+  # Extract baseline and midpoint biomarker levels
+  level_df <- get_baseline_midpoint(
+    data = data,
+    id_col = id_col,
+    biomarker_col = biomarker_col,
+    time_col = time_col
+  )
+  
+  # Merge individual rates with biomarker levels
+  analysis_df <- roc_df %>%
+    select(ID, rate_of_change) %>%
+    inner_join(level_df, by = "ID") %>%
+    filter(
+      is.finite(rate_of_change),
+      is.finite(baseline_level),
+      is.finite(midpoint_level)
+    )
+  
+  # Fit separate models
+  predictors <- c("baseline_level", "midpoint_level")
+  
+  results <- lapply(predictors, function(predictor) {
+    
+    model_df <- analysis_df %>%
+      filter(is.finite(.data[[predictor]]))
+    
+    model <- lm(
+      reformulate(predictor, response = "rate_of_change"),
+      data = model_df
+    )
+    
+    model_summary <- summary(model)
+    
+    data.frame(
+      cohort = cohort,
+      biomarker = biomarker_col,
+      predictor = predictor,
+      n = nobs(model),
+      R_squared = model_summary$r.squared,
+      adjusted_R_squared = model_summary$adj.r.squared,
+      slope = coef(model)[2],
+      p_value = coef(model_summary)[2, 4]
+    )
+  })
+  
+  bind_rows(results)
+}
+
+
+
+#  Function to calculate baseline and midpoint levels ----
+
+get_baseline_midpoint <- function(data,
+                                  id_col,
+                                  biomarker_col,
+                                  time_col) {
+  
+  data %>%
+    filter(
+      !is.na(.data[[biomarker_col]]),
+      !is.na(.data[[time_col]]),
+      !is.na(.data[[id_col]])
+    ) %>%
+    group_by(.data[[id_col]]) %>%
+    group_modify(~ {
+      
+      d <- .x %>%
+        group_by(.data[[time_col]]) %>%
+        summarize(
+          biomarker = mean(.data[[biomarker_col]], na.rm = TRUE),
+          .groups = "drop"
+        ) %>%
+        arrange(.data[[time_col]])
+      
+      # Require at least two distinct observations
+      if (nrow(d) < 2) {
+        return(data.frame(
+          baseline_level = NA_real_,
+          midpoint_level = NA_real_
+        ))
+      }
+      
+      # Baseline = first observed biomarker level
+      baseline_level <- d$biomarker[1]
+      
+      # Midpoint = biomarker level halfway through
+      # the individual's observation period
+      midpoint_time <- mean(range(d[[time_col]]))
+      
+      midpoint_level <- approx(
+        x = d[[time_col]],
+        y = d$biomarker,
+        xout = midpoint_time,
+        rule = 1
+      )$y
+      
+      data.frame(
+        baseline_level = baseline_level,
+        midpoint_level = midpoint_level
+      )
+      
+    }) %>%
+    ungroup() %>%
+    rename(ID = all_of(id_col))
+}

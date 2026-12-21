@@ -8,6 +8,7 @@ library(export)
 library(boot)
 library(mclust)
 library(tidyr)
+library(purrr)
 source("./Simulation_functions.R")
 source("./functions.R")
 source("./Simulation_functions_revision.R")
@@ -35,12 +36,12 @@ Time_Window <- seq(from = -5, to = 20, by = 0.5)
 # --- libraries ---
 
 NBoots <- 1000 #Number of bootstraps
-
+n_visits <- 8
 mean_within_above <- 0 #fixed within individual variance
-
 n_ids <- 300
 num_of_scans_for_model <- 2
 minMeaningfulZ <- 0.9022
+maxMeaningfulZ <- 25
 AposThresh <- 2.600
 annual_rate <- 0.601
 var_annual_rate <- 0.934
@@ -54,13 +55,20 @@ sd_within_below <- 0.03 * mean_within_below
 avg_interval <- 2.02
 interval_noise <- 1.06
 
+reference_mean <- 4
+reference_sd <- 6.759 #extracted from DIAN CL data
+
 # xi_vec <- c(-1, 0, 1)
 # omega_vec <- c(0.5, 1, 1.5, 2)
 # alpha_vec <- c(-2, 0, 2)
 
-xi_vec <- 1
-omega_vec <- 0.5
+xi_vec <- 0
 alpha_vec <- 0
+omega_vec <- c(0.5, 2)
+# Base seeds
+base_sim_seed <- 43266432
+base_boot_seed <- 9876543
+
 combos <- data.frame(expand.grid("xi" = xi_vec,
                      "omega" = omega_vec,
                      "alpha" = alpha_vec))
@@ -69,9 +77,13 @@ combos <- data.frame(expand.grid("xi" = xi_vec,
 
 # --- Pre-allocate storage ---
 # We expect nrow(combos) * length(omega_vec) * length(alpha_vec) * NBoots rows
-total_combos <- nrow(combos) * length(omega_vec) * length(alpha_vec)
-results_list <- vector("list", total_combos)
+variance_results_list <- list()
+results_list <- list()
+variance_counter <- 1
 counter <- 1
+total_combos <- nrow(xi_vec) * length(omega_vec) * length(alpha_vec)
+
+
 
 for(z in 1:nrow(combos)){
   xi <- combos$xi[z]
@@ -79,9 +91,10 @@ for(z in 1:nrow(combos)){
     omega <- omega_vec[y]
     for(x in 1:length(alpha_vec)){
       alpha <- alpha_vec[x]
+      combo_index <- counter
+      sim_seed <- base_sim_seed + combo_index
       
-      seed <- 43266432
-      
+
       baseline_probs <- c(
         below = 0.12,
         conversionWindow = 0.75,
@@ -106,15 +119,14 @@ for(z in 1:nrow(combos)){
         reference_mean = reference_mean,
         reference_sd = reference_sd,
         baseline_probs = baseline_probs,
-        seed = seed,
+        seed = sim_seed,
         id_name = "ID",
         value_name = "Z_true",
         time_name = "TimefromBaseline"
       ) 
       
       df <- tmp$data
-      df <- tmp$data
-      
+
       # Use the noisy/observed biomarker values for the correlation analysis
       df <- df %>%
         rename(Z = Z_observed) %>%
@@ -141,18 +153,36 @@ for(z in 1:nrow(combos)){
       
       df$ever_cross[is.na(df$ever_cross)] <- FALSE
       
-      # Applying manual shift
-      df <- adjust_crossing_times(
-        df,
-        mean_within_below = mean_within_below,
-        sd_within_below = sd_within_below
+      synthetic_variance_results <- get_variance_explained(
+        data = df,
+        id_col = "ID",
+        biomarker_col = "Z",
+        time_col = "TimefromBaseline",
+        cohort = paste0("Synthetic, alpha=", alpha, "xi=", xi, "omega=", omega)
       )
+      # ---- 5. Combine and save results ----
+      
+      variance_explained_results <- bind_rows(synthetic_variance_results)
+      
+      # Store results with simulation parameters
+      variance_results_list[[variance_counter]] <-
+        synthetic_variance_results %>%
+        mutate(
+          xi = xi,
+          omega = omega,
+          alpha = alpha,
+          simulation_seed = sim_seed
+        )
+      
+      variance_counter <- variance_counter + 1
+      
       # Vector to store 1000 rhos for this specific xi/omega/alpha combo
       boot_rhos <- numeric(NBoots)
       
       for(j in 1:NBoots){
-        set.seed((seed + j))
-        
+        boot_seed <- base_boot_seed +
+          (combo_index - 1) * NBoots + j
+        set.seed(boot_seed)        
         # 1. Generate the sample (2 visits per ID)
         df_sample <- df %>%
           group_by(ID) %>%
@@ -201,6 +231,19 @@ for(z in 1:nrow(combos)){
   }
 }
 
+synthetic_variance_results_all <- bind_rows(
+  variance_results_list
+) %>%
+  mutate(
+    R_squared_percent = 100 * R_squared,
+    adjusted_R_squared_percent = 100 * adjusted_R_squared
+  )
+
+# Save all synthetic variance explained results
+saveRDS(
+  synthetic_variance_results_all,
+  "./Data/VarianceExplained_RateOfChange_Synthetic_AllCombinations.RDS"
+)
 # --- Final Step: Combine all results into one master data frame ---
 final_correlations <- bind_rows(results_list)
 
@@ -482,134 +525,7 @@ graph2ppt(file = "./Figures/SuppFig_CorrelationsBaselineandARC.pptx", width = 6,
 # baseline and midpoint biomarker levels
 # ============================================================
 
-# ---- 1. Function to calculate baseline and midpoint levels ----
-
-get_baseline_midpoint <- function(data,
-                                  id_col,
-                                  biomarker_col,
-                                  time_col) {
-  
-  data %>%
-    filter(
-      !is.na(.data[[biomarker_col]]),
-      !is.na(.data[[time_col]]),
-      !is.na(.data[[id_col]])
-    ) %>%
-    group_by(.data[[id_col]]) %>%
-    group_modify(~ {
-      
-      d <- .x %>%
-        group_by(.data[[time_col]]) %>%
-        summarize(
-          biomarker = mean(.data[[biomarker_col]], na.rm = TRUE),
-          .groups = "drop"
-        ) %>%
-        arrange(.data[[time_col]])
-      
-      # Require at least two distinct observations
-      if (nrow(d) < 2) {
-        return(data.frame(
-          baseline_level = NA_real_,
-          midpoint_level = NA_real_
-        ))
-      }
-      
-      # Baseline = first observed biomarker level
-      baseline_level <- d$biomarker[1]
-      
-      # Midpoint = biomarker level halfway through
-      # the individual's observation period
-      midpoint_time <- mean(range(d[[time_col]]))
-      
-      midpoint_level <- approx(
-        x = d[[time_col]],
-        y = d$biomarker,
-        xout = midpoint_time,
-        rule = 1
-      )$y
-      
-      data.frame(
-        baseline_level = baseline_level,
-        midpoint_level = midpoint_level
-      )
-      
-    }) %>%
-    ungroup() %>%
-    rename(ID = all_of(id_col))
-}
-
-
-# ---- 2. Function to calculate variance explained ----
-
-get_variance_explained <- function(data,
-                                   id_col,
-                                   biomarker_col,
-                                   time_col,
-                                   cohort,
-                                   R = 1000) {
-  
-  # Calculate individual rates of change using existing function
-  roc_df <- get_RofC_df(
-    data[!is.na(data[[biomarker_col]]), ],
-    id_col,
-    biomarker_col,
-    time_col
-  ) %>%
-    as.data.frame()
-  
-  # Standardize ID column name
-  names(roc_df)[names(roc_df) == id_col] <- "ID"
-  
-  # Extract baseline and midpoint biomarker levels
-  level_df <- get_baseline_midpoint(
-    data = data,
-    id_col = id_col,
-    biomarker_col = biomarker_col,
-    time_col = time_col
-  )
-  
-  # Merge individual rates with biomarker levels
-  analysis_df <- roc_df %>%
-    select(ID, rate_of_change) %>%
-    inner_join(level_df, by = "ID") %>%
-    filter(
-      is.finite(rate_of_change),
-      is.finite(baseline_level),
-      is.finite(midpoint_level)
-    )
-  
-  # Fit separate models
-  predictors <- c("baseline_level", "midpoint_level")
-  
-  results <- lapply(predictors, function(predictor) {
-    
-    model_df <- analysis_df %>%
-      filter(is.finite(.data[[predictor]]))
-    
-    model <- lm(
-      reformulate(predictor, response = "rate_of_change"),
-      data = model_df
-    )
-    
-    model_summary <- summary(model)
-    
-    data.frame(
-      cohort = cohort,
-      biomarker = biomarker_col,
-      predictor = predictor,
-      n = nobs(model),
-      R_squared = model_summary$r.squared,
-      adjusted_R_squared = model_summary$adj.r.squared,
-      slope = coef(model)[2],
-      p_value = coef(model_summary)[2, 4]
-    )
-  })
-  
-  bind_rows(results)
-}
-
-
-# ---- 3. Define biomarkers and cohorts ----
+#Get it for real data
 
 biomarker_specs <- list(
   
@@ -652,28 +568,21 @@ variance_results <- list()
 counter <- 1
 
 for (cohort_name in names(biomarker_specs)) {
-  
   spec <- biomarker_specs[[cohort_name]]
-  
   for (biomarker in spec$biomarkers) {
     
     # ADNI uses different time variables for PET and plasma
     if (cohort_name == "ADNI") {
-      
       time_col <- if (biomarker == "CENTILOIDS.combat") {
         "TimefromBaseline_PET"
       } else {
         "TimefromBaseline_plasma"
       }
-      
     } else {
-      
       time_col <- spec$time_col
-      
     }
     
     variance_results[[counter]] <- tryCatch({
-      
       get_variance_explained(
         data = spec$data,
         id_col = spec$id_col,
@@ -681,7 +590,6 @@ for (cohort_name in names(biomarker_specs)) {
         time_col = time_col,
         cohort = cohort_name
       )
-      
     }, error = function(e) {
       
       warning(
@@ -698,23 +606,8 @@ for (cohort_name in names(biomarker_specs)) {
   }
 }
 
+#extract the iterations from the synthetic data
 
-# ---- 5. Combine and save results ----
-
-variance_explained_results <- bind_rows(variance_results)
-
-variance_explained_results <- variance_explained_results %>%
-  mutate(
-    R_squared_percent = 100 * R_squared,
-    adjusted_R_squared_percent = 100 * adjusted_R_squared
-  )
-
-print(variance_explained_results)
-
-saveRDS(
-  variance_explained_results,
-  "./Data/VarianceExplained_RateOfChange.RDS"
-)
 
 
 
