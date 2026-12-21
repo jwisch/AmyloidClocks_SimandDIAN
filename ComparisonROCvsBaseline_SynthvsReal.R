@@ -611,11 +611,11 @@ ggplot(variance_plot_df) +
   ) +
   geom_point(
     aes(x = baseline_level, y = biomarker, color = "Baseline"), shape = 1,
-    size = 4
+    size = 4, colour = "#E07529"
   ) +
   geom_point(
     aes(x = midpoint_level, y = biomarker, color = "Midpoint"), shape = 18,
-    size = 3
+    size = 3, colour = "#7F7991"
   ) +
 
   scale_shape_manual(
@@ -624,12 +624,7 @@ ggplot(variance_plot_df) +
       "Midpoint" = 18
     )
   ) +
-  scale_shape_manual(
-    values = c(
-      "Baseline" = "#E07529", 
-      "Midpoint" = "#7F7991"
-    )
-  ) +
+
   labs(
     x = expression(Adjusted~R^2),
     y = NULL,

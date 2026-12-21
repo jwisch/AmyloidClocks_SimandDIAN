@@ -640,3 +640,55 @@ get_baseline_midpoint <- function(data,
     ungroup() %>%
     rename(ID = all_of(id_col))
 }
+
+
+# ---- Helper: extract noise-free crossings from held-out visits ----
+extract_heldout_crossings <- function(df_excluded, threshold = 2.600) {
+  df_excluded %>%
+    arrange(ID, TimefromBaseline) %>%
+    group_by(ID) %>%
+    mutate(
+      Z_next      = lead(Z),
+      Z_true_next = lead(Z_true),
+      Time_next   = lead(TimefromBaseline)
+    ) %>%
+    filter(
+      !is.na(Z_true_next),
+      !is.na(Time_next),
+      Z_true < threshold & Z_true_next >= threshold
+    ) %>%
+    mutate(
+      Time_Crossing_true = TimefromBaseline +
+        (threshold - Z_true) * (Time_next - TimefromBaseline) /
+        (Z_true_next - Z_true)
+    ) %>%
+    slice(1L) %>%
+    ungroup() %>%
+    select(ID, Time_Crossing_true)
+}
+
+# ---- Helper: participant-level bootstrap sample (2 consecutive visits/ID) ----
+sample_participant_bootstrap <- function(df_cohort, n_scans = 2L, seed = NULL) {
+  if (!is.null(seed)) set.seed(seed)
+  
+  ids <- unique(df_cohort$ID)
+  boot_ids <- sample(ids, size = length(ids), replace = TRUE)
+  
+  # Keep unique IDs per replicate for group-level curve fitting while varying cohort composition
+  # (or use lapply with synthetic IDs if your downstream model allows duplicate IDs)
+  sampled_list <- lapply(seq_along(boot_ids), function(k) {
+    sub <- df_cohort[df_cohort$ID == boot_ids[k], , drop = FALSE]
+    sub <- sub[order(sub$TimefromBaseline), , drop = FALSE]
+    n <- nrow(sub)
+    if (n <= n_scans) {
+      out <- sub
+    } else {
+      start_idx <- sample.int(n - n_scans + 1L, size = 1L)
+      out <- sub[start_idx:(start_idx + n_scans - 1L), , drop = FALSE]
+    }
+    out$Boot_ID <- k
+    out
+  })
+  
+  bind_rows(sampled_list)
+}
