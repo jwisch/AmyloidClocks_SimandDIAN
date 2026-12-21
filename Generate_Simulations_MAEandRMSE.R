@@ -24,10 +24,9 @@ combos <- expand.grid(
   stringsAsFactors = FALSE
 )
 
-combos <- combos[c(20, 30, 40),]
 
-NBoots <- 100 #set to 1000
-min_merged_rows <- 3 #set to 10
+NBoots <- 1000 #set to 1000
+min_merged_rows <- 50 #need to have at least this many rows of true converters to evaluate how well it worked
 n_ids <- 300
 n_visits <- 8
 num_of_scans_for_model <- 2
@@ -106,6 +105,8 @@ for (combo_idx in seq_len(nrow(combos))) {
     value_name       = "Z_true",
     time_name        = "TimefromBaseline"
   )
+  prefix <- sprintf("Simulation_alpha_%s_omega_%s_xi_%s_CV_%s", alpha, omega, xi, measurement_cv)
+  saveRDS(sim_out,  file.path(out_dir, paste0(prefix, "_generate_simulated_cohort_output.RDS")))
   
   cohort_df <- sim_out$data %>%
     mutate(Z = Z_observed) %>%
